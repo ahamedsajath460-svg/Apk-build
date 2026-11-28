@@ -1,134 +1,179 @@
-# Repository file: .github/workflows/build-apk.yml
-# Upload a project ZIP to the repository root: it is extracted, built and signed automatically.
-# Needs the secrets CLOUD_KEYSTORE_BASE64, CLOUD_KEYSTORE_PASSWORD, CLOUD_KEY_ALIAS, CLOUD_KEY_PASSWORD.
-name: Build Release APK
+name: Build APK
 
 on:
   push:
-    paths: ["*.zip", "!cloud-support.zip"]
+    branches: [main, master]
   workflow_dispatch:
-    inputs:
-      zip_name:
-        description: "ZIP file in the repository root (empty = the only ZIP there)"
-        required: false
-        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    outputs:
-      name: ${{ steps.pick.outputs.name }}
+    timeout-minutes: 40
+    env:
+      # Secrets (all optional - see README-BUILD.md)
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD_SECRET: ${{ secrets.KEYSTORE_PASSWORD }}
+      KEY_ALIAS_SECRET: ${{ secrets.KEY_ALIAS }}
+      KEY_PASSWORD_SECRET: ${{ secrets.KEY_PASSWORD }}
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
         with:
-          fetch-depth: 0
-          persist-credentials: false
+          distribution: temurin
+          java-version: "17"
 
-      - name: Find the ZIP
-        id: pick
-        env:
-          WANTED: ${{ inputs.zip_name }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          ZIP="$WANTED"
-          # After a push: take the ZIP that was just added or changed.
-          if [ -z "$ZIP" ] && [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            ZIP=$(git -c core.quotePath=false diff --name-only --diff-filter=AMR "$BEFORE" HEAD -- ':(glob)*.zip' | grep -vx 'cloud-support.zip' | head -1 || true)
-          fi
-          if [ -z "$ZIP" ]; then
-            mapfile -t ALL < <(find . -maxdepth 1 -type f -name '*.zip' ! -name 'cloud-support.zip' -printf '%f\n')
-            [ "${#ALL[@]}" -eq 1 ] || { echo "::error::Found ${#ALL[@]} ZIP files. Run the workflow manually and type the ZIP name."; exit 1; }
-            ZIP="${ALL[0]}"
-          fi
-          [[ "$ZIP" != */* && "$ZIP" == *.zip && -f "$ZIP" ]] || { echo "::error::ZIP not found in the repository root: $ZIP"; exit 1; }
-          NAME=$(basename "$ZIP" .zip | tr -c 'A-Za-z0-9._\n-' '-')
-          echo "Using $ZIP"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-
-      - name: Extract
-        env:
-          ZIP: ${{ steps.pick.outputs.zip }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/project"
-          unzip -q "$ZIP" -d "$RUNNER_TEMP/project"
-          SETTINGS=$(find "$RUNNER_TEMP/project" \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/__MACOSX/*' -printf '%d %p\n' | sort -n | head -1 | cut -d' ' -f2-)
-          [ -n "$SETTINGS" ] || { echo "::error::No settings.gradle in the ZIP. It must be a full Android project."; exit 1; }
-          echo "PROJECT_DIR=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
-
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
 
-      - name: Build release APK
-        run: gradle -p "$PROJECT_DIR" assembleRelease --no-daemon --console=plain --stacktrace
-
-      - name: Collect APK
-        run: |
-          set -euo pipefail
-          mapfile -t APKS < <(find "$PROJECT_DIR" -path '*/build/outputs/apk/*' -path '*release*' -name '*.apk')
-          [ "${#APKS[@]}" -eq 1 ] || { echo "::error::Expected 1 release APK, found ${#APKS[@]}"; exit 1; }
-          mkdir -p out && cp "${APKS[0]}" out/app.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: unsigned-apk
-          path: out/app.apk
-          retention-days: 1
-          if-no-files-found: error
-
-  # Signing runs in a separate job, so the project's Gradle scripts never see the keystore.
-  sign:
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      NAME: ${{ needs.build.outputs.name }}
-    steps:
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: "17" }
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: unsigned-apk
-          path: in
-
-      - name: Sign and verify
+      - name: Inject GitHub tokens + AI keys from secrets (all optional)
         env:
-          KS_B64: ${{ secrets.CLOUD_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.CLOUD_KEYSTORE_PASSWORD }}
-          KS_ALIAS: ${{ secrets.CLOUD_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.CLOUD_KEY_PASSWORD }}
+          # legacy single token (still works), then 5 per provider; empty ones are skipped
+          APP_KEYS: ${{ secrets.APP_KEYS }}
+          APP_GITHUB_TOKEN: ${{ secrets.APP_GITHUB_TOKEN }}
+          APP_REPO: ${{ secrets.APP_REPO != '' && secrets.APP_REPO || 'ahamedsajath460-svg/Ai_Repo' }}
+          APP_GITHUB_TOKEN_1: ${{ secrets.APP_GITHUB_TOKEN_1 }}
+          APP_GITHUB_TOKEN_2: ${{ secrets.APP_GITHUB_TOKEN_2 }}
+          APP_GITHUB_TOKEN_3: ${{ secrets.APP_GITHUB_TOKEN_3 }}
+          APP_GITHUB_TOKEN_4: ${{ secrets.APP_GITHUB_TOKEN_4 }}
+          APP_GITHUB_TOKEN_5: ${{ secrets.APP_GITHUB_TOKEN_5 }}
+          OPENROUTER_KEY_1: ${{ secrets.OPENROUTER_KEY_1 }}
+          OPENROUTER_KEY_2: ${{ secrets.OPENROUTER_KEY_2 }}
+          OPENROUTER_KEY_3: ${{ secrets.OPENROUTER_KEY_3 }}
+          OPENROUTER_KEY_4: ${{ secrets.OPENROUTER_KEY_4 }}
+          OPENROUTER_KEY_5: ${{ secrets.OPENROUTER_KEY_5 }}
+          GROQ_KEY_1: ${{ secrets.GROQ_KEY_1 }}
+          GROQ_KEY_2: ${{ secrets.GROQ_KEY_2 }}
+          GROQ_KEY_3: ${{ secrets.GROQ_KEY_3 }}
+          GROQ_KEY_4: ${{ secrets.GROQ_KEY_4 }}
+          GROQ_KEY_5: ${{ secrets.GROQ_KEY_5 }}
+          GEMINI_KEY_1: ${{ secrets.GEMINI_KEY_1 }}
+          GEMINI_KEY_2: ${{ secrets.GEMINI_KEY_2 }}
+          GEMINI_KEY_3: ${{ secrets.GEMINI_KEY_3 }}
+          GEMINI_KEY_4: ${{ secrets.GEMINI_KEY_4 }}
+          GEMINI_KEY_5: ${{ secrets.GEMINI_KEY_5 }}
+          POLLINATIONS_KEY_1: ${{ secrets.POLLINATIONS_KEY_1 }}
+          POLLINATIONS_KEY_2: ${{ secrets.POLLINATIONS_KEY_2 }}
+          POLLINATIONS_KEY_3: ${{ secrets.POLLINATIONS_KEY_3 }}
+          POLLINATIONS_KEY_4: ${{ secrets.POLLINATIONS_KEY_4 }}
+          POLLINATIONS_KEY_5: ${{ secrets.POLLINATIONS_KEY_5 }}
+          DEEPSEEK_KEY_1: ${{ secrets.DEEPSEEK_KEY_1 }}
+          DEEPSEEK_KEY_2: ${{ secrets.DEEPSEEK_KEY_2 }}
+          DEEPSEEK_KEY_3: ${{ secrets.DEEPSEEK_KEY_3 }}
+          DEEPSEEK_KEY_4: ${{ secrets.DEEPSEEK_KEY_4 }}
+          DEEPSEEK_KEY_5: ${{ secrets.DEEPSEEK_KEY_5 }}
         run: |
-          set -euo pipefail
-          for v in KS_B64 KS_PASS KS_ALIAS KEY_PASS; do
-            [ -n "${!v}" ] || { echo "::error::Signing secret missing ($v). Add the CLOUD_* secrets."; exit 1; }
-          done
-          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-          "$BT/zipalign" -p -f 4 in/app.apk "$RUNNER_TEMP/aligned.apk"
-          mkdir -p out
-          "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KS_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out "out/$NAME-release.apk" "$RUNNER_TEMP/aligned.apk"
-          rm -f "$RUNNER_TEMP/release.jks"
-          "$BT/apksigner" verify --print-certs "out/$NAME-release.apk"
-          rm -f out/*.idsig
+          python3 - <<'PY'
+          import os
 
-      - uses: actions/upload-artifact@v4
+          # APP_KEYS: one secret, one "provider:key" per line (github / openrouter / groq / gemini / pollinations / deepseek).
+          # Lines with an empty key are skipped. Order inside the secret = order of use.
+          LISTED = {}
+          for raw in os.environ.get("APP_KEYS", "").replace("\r", "").split("\n"):
+              line = raw.strip()
+              if not line or line.startswith("#") or ":" not in line:
+                  continue
+              name, key = line.split(":", 1)
+              name = name.strip().lower()
+              key = key.strip().strip('"').strip("'")
+              if name == "gh":
+                  name = "github"
+              if key:
+                  LISTED.setdefault(name, []).append(key)
+
+          def collect(prefix, legacy=None):
+              out = list(LISTED.get({"APP_GITHUB_TOKEN": "github"}.get(prefix, prefix.split("_")[0].lower()), []))
+              names = ([legacy] if legacy else []) + [f"{prefix}_{i}" for i in range(1, 6)]
+              for n in names:
+                  v = os.environ.get(n, "").strip().replace("\r", "").replace("\n", "")
+                  if v and v not in out:
+                      out.append(v)
+              return out
+
+          def kt(v):
+              return '"' + v.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$") + '"'
+
+          def lst(vals):
+              return "listOf(" + ", ".join(kt(v) for v in vals) + ")"
+
+          gh = collect("APP_GITHUB_TOKEN", "APP_GITHUB_TOKEN")
+          ai = {
+              "OPENROUTER": collect("OPENROUTER_KEY"),
+              "GROQ": collect("GROQ_KEY"),
+              "GEMINI": collect("GEMINI_KEY"),
+              "POLLINATIONS": collect("POLLINATIONS_KEY"),
+              "DEEPSEEK": collect("DEEPSEEK_KEY"),
+          }
+          lines = [
+              "package com.zen.cloudstudio", "",
+              "object DefaultToken {",
+              f"    val REPO: String = {kt(os.environ.get('APP_REPO', '').strip())}",
+              f"    val GITHUB_LIST: List<String> = {lst(gh)}",
+              "    val GITHUB: String = GITHUB_LIST.firstOrNull() ?: \"\"",
+              "}", "",
+              "object DefaultAiKeys {",
+          ]
+          for k, v in ai.items():
+              lines.append(f"    val {k}: List<String> = {lst(v)}")
+          lines.append("}")
+          open("app/src/main/java/com/zen/cloudstudio/DefaultToken.kt", "w").write("\n".join(lines) + "\n")
+          print("GitHub tokens:", len(gh), "| " + ", ".join(f"{k}: {len(v)}" for k, v in ai.items()))
+          PY
+
+      - name: Prepare signing key
+        run: |
+          KS="$RUNNER_TEMP/release.jks"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "Using keystore from GitHub secrets"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD_SECRET" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$KEY_ALIAS_SECRET" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$KEY_PASSWORD_SECRET" >> "$GITHUB_ENV"
+          else
+            echo "No keystore secret found - generating a temporary one"
+            keytool -genkeypair -v -keystore "$KS" -storetype PKCS12 \
+              -storepass android123 -keypass android123 \
+              -alias zenkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Zen Cloud Studio, O=Zen, C=IN"
+            echo "KEYSTORE_PASSWORD=android123" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=zenkey" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android123" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_FILE=$KS" >> "$GITHUB_ENV"
+
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Rename APK
+        id: apk
+        run: |
+          NAME="ZenCloudStudio-build${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.build.outputs.name }}-release-apk
-          path: out/
-          retention-days: 7
+          name: ZenCloudStudio-apk
+          path: ${{ steps.apk.outputs.name }}
           if-no-files-found: error
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Zen Cloud Studio build ${{ github.run_number }}
+          body: "Auto-built APK from commit ${{ github.sha }}"
+          files: ${{ steps.apk.outputs.name }}
