@@ -27,6 +27,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Unzip project (when only the ZIP is in the repo)
+        run: |
+          if [ -f app/build.gradle.kts ]; then
+            echo "Project files already in the repo - ZIP not needed"
+          elif [ -f ZenCloudStudio.zip ]; then
+            unzip -q -o ZenCloudStudio.zip -d _zip_src
+            echo "Extracted ZenCloudStudio.zip to _zip_src"
+          fi
+
       - name: Find project root
         run: |
           ROOT=""
