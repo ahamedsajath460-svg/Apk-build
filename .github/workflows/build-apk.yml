@@ -62,6 +62,24 @@ jobs:
         with:
           gradle-version: "8.7"
 
+      - name: Add Maven mirror (avoids Maven Central 429 errors)
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mirror.gradle.kts" <<'EOF'
+          beforeSettings {
+              val mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+              pluginManagement.repositories {
+                  google()
+                  maven { url = uri(mirror) }
+                  gradlePluginPortal()
+              }
+              dependencyResolutionManagement.repositories {
+                  google()
+                  maven { url = uri(mirror) }
+              }
+          }
+          EOF
+
       - name: Inject GitHub tokens + AI keys from secrets (all optional)
         env:
           # legacy single token (still works), then 5 per provider; empty ones are skipped
@@ -182,7 +200,12 @@ jobs:
 
       - name: Build release APK
         working-directory: ${{ env.PROJECT_ROOT }}
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          for i in 1 2 3; do
+            gradle assembleRelease --no-daemon --stacktrace && exit 0
+            if [ "$i" -lt 3 ]; then echo "Build failed (try $i of 3), retrying in 60s"; sleep 60; fi
+          done
+          exit 1
 
       - name: Rename APK
         id: apk
